@@ -109,8 +109,8 @@ public:
   // a frame only leaves on a later encode call.
   // HWCODEC_VT_WAIT=1: always wait for the packet of the current frame. Encoding
   // is no longer pipelined and the frame rate is capped by the encode time.
-  // HWCODEC_VT_WAIT=0: never wait.
-  // Otherwise (auto): wait only when the frame follows an idle gap, e.g. a
+  // Otherwise (default): never wait.
+  // HWCODEC_VT_WAIT=auto: wait only when the frame follows an idle gap, e.g. a
   // keystroke on a static screen, and keep busy screens pipelined.
   enum { VT_WAIT_OFF, VT_WAIT_ON, VT_WAIT_AUTO };
   int wait_mode_ = VT_WAIT_OFF;
@@ -147,10 +147,10 @@ public:
     if (name_.find("videotoolbox") != std::string::npos) {
       if (vt_wait && strcmp(vt_wait, "1") == 0) {
         wait_mode_ = VT_WAIT_ON;
-      } else if (vt_wait && strcmp(vt_wait, "0") == 0) {
-        wait_mode_ = VT_WAIT_OFF;
-      } else {
+      } else if (vt_wait && strcmp(vt_wait, "auto") == 0) {
         wait_mode_ = VT_WAIT_AUTO;
+      } else {
+        wait_mode_ = VT_WAIT_OFF;
       }
     }
     width_ = width;
@@ -365,14 +365,11 @@ private:
     int ret;
     bool encoded = false;
     bool got_current = false;
-    auto send_time = util::now();
     bool wait_output = wait_mode_ == VT_WAIT_ON;
     if (wait_mode_ == VT_WAIT_AUTO) {
       wait_output =
           !has_last_send_ || util::elapsed_ms(last_send_) >= VT_SPARSE_GAP_MS;
     }
-    has_last_send_ = true;
-    last_send_ = send_time;
     frame->pts = ms;
     if ((ret = avcodec_send_frame(c_, frame)) < 0) {
       LOG_ERROR(std::string("avcodec_send_frame failed, ret = ") + av_err2str(ret));
@@ -406,6 +403,8 @@ private:
     }
   _exit:
     av_packet_unref(pkt_);
+    has_last_send_ = true;
+    last_send_ = util::now();
     return encoded ? 0 : -1;
   }
 
