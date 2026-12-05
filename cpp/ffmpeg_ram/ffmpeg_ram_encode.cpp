@@ -19,6 +19,7 @@ extern "C" {
 #define LOG_MODULE "FFMPEG_RAM_ENC"
 #define VT_OUTPUT_WAIT_MS 34
 #define VT_SPARSE_GAP_MS 25
+#define VT_WAIT_MAX_TIMEOUTS 3
 #include <log.h>
 #include <util.h>
 #ifdef _WIN32
@@ -112,8 +113,13 @@ public:
   // Otherwise (default): never wait.
   // HWCODEC_VT_WAIT=auto: wait only when the frame follows an idle gap, e.g. a
   // keystroke on a static screen, and keep busy screens pipelined.
+  // Waiting only pays off with low-latency rate control, which emits one packet
+  // per frame. Without it the packet only leaves on the next frame, every wait
+  // times out and caps the frame rate, so waiting is dropped after
+  // VT_WAIT_MAX_TIMEOUTS timeouts in a row.
   enum { VT_WAIT_OFF, VT_WAIT_ON, VT_WAIT_AUTO };
   int wait_mode_ = VT_WAIT_OFF;
+  int wait_timeouts_ = 0;
   bool has_last_send_ = false;
   std::chrono::steady_clock::time_point last_send_;
 
@@ -403,6 +409,14 @@ private:
     }
   _exit:
     av_packet_unref(pkt_);
+    if (wait_output) {
+      if (got_current) {
+        wait_timeouts_ = 0;
+      } else if (++wait_timeouts_ >= VT_WAIT_MAX_TIMEOUTS) {
+        LOG_WARN("VideoToolbox packets are not emitted per frame, stop waiting for them");
+        wait_mode_ = VT_WAIT_OFF;
+      }
+    }
     has_last_send_ = true;
     last_send_ = util::now();
     return encoded ? 0 : -1;
