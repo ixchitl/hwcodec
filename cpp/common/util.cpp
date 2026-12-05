@@ -3,6 +3,7 @@ extern "C" {
 }
 
 #include "util.h"
+#include <cstdlib>
 #include <limits>
 #include <map>
 #include <string.h>
@@ -44,7 +45,14 @@ void set_av_codec_ctx(AVCodecContext *c, const std::string &name, int kbs,
   c->time_base = av_make_q(1, 1000);
   c->framerate = av_make_q(fps, 1);
   c->flags |= AV_CODEC_FLAG2_LOCAL_HEADER;
-  c->flags |= AV_CODEC_FLAG_LOW_DELAY;
+  // HWCODEC_VT_LOW_LATENCY=0 keeps VideoToolbox out of low-latency rate control,
+  // which allows only one frame in flight and caps 4K HEVC at ~60fps.
+  const char *vt_low_latency = getenv("HWCODEC_VT_LOW_LATENCY");
+  bool skip_low_delay = name.find("videotoolbox") != std::string::npos &&
+                        vt_low_latency && strcmp(vt_low_latency, "0") == 0;
+  if (!skip_low_delay) {
+    c->flags |= AV_CODEC_FLAG_LOW_DELAY;
+  }
   c->slices = 1;
   c->thread_type = FF_THREAD_SLICE;
   c->thread_count = c->slices;
