@@ -104,6 +104,10 @@ public:
   AVPacket *pkt_ = NULL;
   std::string name_;
   std::string mc_name_; // for mediacodec
+  // Opt-in (HWCODEC_VT_WAIT=1): wait for the VideoToolbox packet of the current
+  // frame. Lower latency per frame, but encoding is no longer pipelined, so the
+  // frame rate is capped by the encode time (about 20 ms for 4K HEVC).
+  bool wait_output_ = false;
 
   int width_ = 0;
   int height_ = 0;
@@ -131,6 +135,9 @@ public:
                    RamEncodeCallback callback) {
     name_ = name;
     mc_name_ = mc_name ? mc_name : "";
+    const char *vt_wait = getenv("HWCODEC_VT_WAIT");
+    wait_output_ = name_.find("videotoolbox") != std::string::npos &&
+                   vt_wait && strcmp(vt_wait, "1") == 0;
     width_ = width;
     height_ = height;
     pixfmt_ = (AVPixelFormat)pixfmt;
@@ -343,10 +350,7 @@ private:
     int ret;
     bool encoded = false;
     bool got_current = false;
-    // VideoToolbox encodes asynchronously: the packet of this frame usually is
-    // not ready right after send_frame, and would otherwise only come out on
-    // the next call (one capture interval later). Wait briefly for it instead.
-    const bool wait_output = name_.find("videotoolbox") != std::string::npos;
+    const bool wait_output = wait_output_;
     frame->pts = ms;
     if ((ret = avcodec_send_frame(c_, frame)) < 0) {
       LOG_ERROR(std::string("avcodec_send_frame failed, ret = ") + av_err2str(ret));
