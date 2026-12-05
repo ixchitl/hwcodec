@@ -11,10 +11,13 @@ extern "C" {
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <chrono>
+#include <thread>
 
 #include "common.h"
 
 #define LOG_MODULE "FFMPEG_RAM_ENC"
+#define VT_OUTPUT_WAIT_MS 20
 #include <log.h>
 #include <util.h>
 #ifdef _WIN32
@@ -339,6 +342,11 @@ private:
   int do_encode(AVFrame *frame, const void *obj, int64_t ms) {
     int ret;
     bool encoded = false;
+    bool got_current = false;
+    // VideoToolbox encodes asynchronously: the packet of this frame usually is
+    // not ready right after send_frame, and would otherwise only come out on
+    // the next call (one capture interval later). Wait briefly for it instead.
+    const bool wait_output = name_.find("videotoolbox") != std::string::npos;
     frame->pts = ms;
     if ((ret = avcodec_send_frame(c_, frame)) < 0) {
       LOG_ERROR(std::string("avcodec_send_frame failed, ret = ") + av_err2str(ret));
@@ -348,6 +356,12 @@ private:
     auto start = util::now();
     while (ret >= 0 && util::elapsed_ms(start) < DECODE_TIMEOUT_MS) {
       if ((ret = avcodec_receive_packet(c_, pkt_)) < 0) {
+        if (ret == AVERROR(EAGAIN) && wait_output && !got_current &&
+            util::elapsed_ms(start) < VT_OUTPUT_WAIT_MS) {
+          std::this_thread::sleep_for(std::chrono::microseconds(100));
+          ret = 0;
+          continue;
+        }
         if (ret != AVERROR(EAGAIN)) {
           LOG_ERROR(std::string("avcodec_receive_packet failed, ret = ") + av_err2str(ret));
         }
@@ -358,6 +372,9 @@ private:
         goto _exit;
       }
       encoded = true;
+      if (pkt_->pts >= ms) {
+        got_current = true;
+      }
       callback_(pkt_->data, pkt_->size, pkt_->pts,
                 pkt_->flags & AV_PKT_FLAG_KEY, obj);
     }
