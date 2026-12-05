@@ -17,7 +17,8 @@ extern "C" {
 #include "common.h"
 
 #define LOG_MODULE "FFMPEG_RAM_ENC"
-#define VT_OUTPUT_WAIT_MS 20
+#define VT_OUTPUT_WAIT_MS 34
+#define VT_SPARSE_GAP_MS 25
 #include <log.h>
 #include <util.h>
 #ifdef _WIN32
@@ -104,10 +105,17 @@ public:
   AVPacket *pkt_ = NULL;
   std::string name_;
   std::string mc_name_; // for mediacodec
-  // Opt-in (HWCODEC_VT_WAIT=1): wait for the VideoToolbox packet of the current
-  // frame. Lower latency per frame, but encoding is no longer pipelined, so the
-  // frame rate is capped by the encode time (about 20 ms for 4K HEVC).
-  bool wait_output_ = false;
+  // VideoToolbox returns packets asynchronously, so without waiting the packet of
+  // a frame only leaves on a later encode call.
+  // HWCODEC_VT_WAIT=1: always wait for the packet of the current frame. Encoding
+  // is no longer pipelined and the frame rate is capped by the encode time.
+  // HWCODEC_VT_WAIT=0: never wait.
+  // Otherwise (auto): wait only when the frame follows an idle gap, e.g. a
+  // keystroke on a static screen, and keep busy screens pipelined.
+  enum { VT_WAIT_OFF, VT_WAIT_ON, VT_WAIT_AUTO };
+  int wait_mode_ = VT_WAIT_OFF;
+  bool has_last_send_ = false;
+  std::chrono::steady_clock::time_point last_send_;
 
   int width_ = 0;
   int height_ = 0;
@@ -136,8 +144,15 @@ public:
     name_ = name;
     mc_name_ = mc_name ? mc_name : "";
     const char *vt_wait = getenv("HWCODEC_VT_WAIT");
-    wait_output_ = name_.find("videotoolbox") != std::string::npos &&
-                   vt_wait && strcmp(vt_wait, "1") == 0;
+    if (name_.find("videotoolbox") != std::string::npos) {
+      if (vt_wait && strcmp(vt_wait, "1") == 0) {
+        wait_mode_ = VT_WAIT_ON;
+      } else if (vt_wait && strcmp(vt_wait, "0") == 0) {
+        wait_mode_ = VT_WAIT_OFF;
+      } else {
+        wait_mode_ = VT_WAIT_AUTO;
+      }
+    }
     width_ = width;
     height_ = height;
     pixfmt_ = (AVPixelFormat)pixfmt;
@@ -350,7 +365,14 @@ private:
     int ret;
     bool encoded = false;
     bool got_current = false;
-    const bool wait_output = wait_output_;
+    auto send_time = util::now();
+    bool wait_output = wait_mode_ == VT_WAIT_ON;
+    if (wait_mode_ == VT_WAIT_AUTO) {
+      wait_output =
+          !has_last_send_ || util::elapsed_ms(last_send_) >= VT_SPARSE_GAP_MS;
+    }
+    has_last_send_ = true;
+    last_send_ = send_time;
     frame->pts = ms;
     if ((ret = avcodec_send_frame(c_, frame)) < 0) {
       LOG_ERROR(std::string("avcodec_send_frame failed, ret = ") + av_err2str(ret));
